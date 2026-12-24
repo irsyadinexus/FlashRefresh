@@ -69,6 +69,8 @@ jobs:
           stage="dist/$name"
           mkdir -p "$stage"
           install -m 0755 "target/${{ matrix.target }}/release/flashrefresh" "$stage/flashrefresh"
+          install -m 0644 assets/flashrefresh.png "$stage/flashrefresh.png"
+          install -m 0644 packaging/flashrefresh.desktop "$stage/flashrefresh.desktop"
           cp README.md LICENSE "$stage/"
           "./$stage/flashrefresh" --version
           "./$stage/flashrefresh" list

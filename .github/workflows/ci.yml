@@ -66,3 +66,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\${{ matrix.target }}\release\flashrefresh.exe list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vi = (Get-Item ".\target\${{ matrix.target }}\release\flashrefresh.exe").VersionInfo
+          if ($vi.ProductName -ne "FlashRefresh" -or $vi.OriginalFilename -ne "FlashRefresh.exe") {
+            throw "Missing or unexpected Windows resource metadata"
+          }
+          Write-Output "Windows resources: $($vi.ProductName) $($vi.FileVersion) ($($vi.OriginalFilename))"

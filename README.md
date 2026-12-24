@@ -42,13 +42,13 @@ Release artifacts are published on the [Releases page](https://github.com/irsyad
 | Platform | Artifact | What is inside |
 |---|---|---|
 | Windows x64 | `FlashRefresh-vX.Y.Z-windows-x64-portable.zip` | `FlashRefresh-vX.Y.Z-windows-x64-portable/FlashRefresh.exe`, README, LICENSE |
-| Ubuntu Linux x64 (latest) | `FlashRefresh-vX.Y.Z-linux-x64.tar.gz` | `FlashRefresh-vX.Y.Z-linux-x64/flashrefresh`, README, LICENSE |
+| Ubuntu Linux x64 (latest) | `FlashRefresh-vX.Y.Z-linux-x64.tar.gz` | `FlashRefresh-vX.Y.Z-linux-x64/flashrefresh`, `flashrefresh.png`, `flashrefresh.desktop`, README, LICENSE |
 
 `SHA256SUMS.txt` is published with every release.
 
 ### Windows x64 (portable exe)
 
-- `FlashRefresh.exe` is a single portable executable with a statically linked C runtime; no installer is required.
+- `FlashRefresh.exe` is a single portable executable with a statically linked C runtime; no installer is required. The FlashRefresh icon and version metadata are embedded, so Windows Explorer shows the app icon instead of a blank default.
 - Right-click `FlashRefresh.exe` and choose **Run as administrator** to refresh. Without elevation it still lists devices and explains that Administrator is required.
 - From an elevated PowerShell:
 
@@ -61,12 +61,22 @@ Release artifacts are published on the [Releases page](https://github.com/irsyad
 ### Ubuntu Linux x64 (latest)
 
 - The binary is built on Ubuntu 24.04 and runs on Ubuntu 24.04 and newer (including the latest release) with glibc 2.39+.
+- The archive includes `flashrefresh.png` (256 x 256 icon) and `flashrefresh.desktop` alongside the binary.
 - Refreshing needs root privileges; listing works as a normal user:
 
 ```bash
 ./flashrefresh list
 ./flashrefresh list --json
 sudo ./flashrefresh
+```
+
+- Optional desktop-menu integration (installs the binary into `~/.local/bin`, which Ubuntu includes in `PATH` by default):
+
+```bash
+install -Dm755 flashrefresh ~/.local/bin/flashrefresh
+install -Dm644 flashrefresh.png ~/.local/share/icons/hicolor/256x256/apps/flashrefresh.png
+install -Dm644 flashrefresh.desktop ~/.local/share/applications/flashrefresh.desktop
+update-desktop-database ~/.local/share/applications 2>/dev/null || true
 ```
 
 ## Using the terminal menu
@@ -114,7 +124,7 @@ No code-signing certificates are available for this project:
 
 ## Build from source
 
-Requirements: Rust 1.88 or newer (edition 2024; the codebase uses let chains). Platform tools are `powershell.exe` on Windows and `lsblk` from util-linux on Linux.
+Requirements: Rust 1.88 or newer (edition 2024; the codebase uses let chains). Platform tools are `powershell.exe` on Windows and `lsblk` from util-linux on Linux. Windows builds also need the Windows SDK resource compiler (`rc.exe`) for MSVC or MinGW `windres` for GNU to embed the icon and version metadata.
 
 ```bash
 cargo build --release

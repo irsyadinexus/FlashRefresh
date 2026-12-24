@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FlashRefresh
+Comment=Refresh NAND data retention on USB flash, SD, and microSD media
+Exec=flashrefresh
+TryExec=flashrefresh
+Icon=flashrefresh
+Terminal=true
+Categories=Utility;System;
+Keywords=flash;usb;sd;microsd;nand;refresh;
+StartupNotify=false

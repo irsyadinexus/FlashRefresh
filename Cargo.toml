@@ -1,6 +1,6 @@
 [package]
 name = "flashrefresh"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Terminal app that rewrites removable flash media in place to refresh NAND data retention"
@@ -39,6 +39,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Ioctl",
     "Win32_UI_Shell",
 ] }
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
