@@ -92,7 +92,7 @@ where
 
     let sector = io.sector_size();
     let alignment = io_alignment(sector).map_err(|_| RefreshError::InvalidSectorSize(sector))?;
-    if total % u64::from(sector) != 0 {
+    if !total.is_multiple_of(u64::from(sector)) {
         return Err(RefreshError::UnalignedDevice {
             size: total,
             sector,

@@ -313,10 +313,11 @@ pub fn build_device(
         }
     }
 
-    if volumes.is_empty() && whole_has_volume_fields(dict) {
-        if let Some(volume) = volume_from_partition_info(whole_id, whole_info) {
-            volumes.push(volume);
-        }
+    if volumes.is_empty()
+        && whole_has_volume_fields(dict)
+        && let Some(volume) = volume_from_partition_info(whole_id, whole_info)
+    {
+        volumes.push(volume);
     }
 
     Some(DeviceInfo {

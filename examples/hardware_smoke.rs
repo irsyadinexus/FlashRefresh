@@ -114,7 +114,7 @@ fn exercise(
 ) -> Result<(), String> {
     let io = prepared.io();
     let sector = io.sector_size();
-    if offset % u64::from(sector) != 0 || length % u64::from(sector) != 0 {
+    if !offset.is_multiple_of(u64::from(sector)) || !length.is_multiple_of(u64::from(sector)) {
         return Err(format!(
             "region is not aligned to the raw device logical sector size ({sector} bytes)"
         ));
