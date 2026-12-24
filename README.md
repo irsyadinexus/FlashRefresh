@@ -132,7 +132,7 @@ No code-signing certificates are available for this project:
 
 ## Build from source
 
-Requirements: Rust 1.85 or newer (edition 2024). Platform tools are `powershell.exe` on Windows, `diskutil`/`df` on macOS, and `lsblk` from util-linux on Linux.
+Requirements: Rust 1.88 or newer (edition 2024; the codebase uses let chains). Platform tools are `powershell.exe` on Windows, `diskutil`/`df` on macOS, and `lsblk` from util-linux on Linux.
 
 ```bash
 cargo build --release

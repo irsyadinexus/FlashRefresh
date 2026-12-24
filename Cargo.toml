@@ -2,7 +2,7 @@
 name = "flashrefresh"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Terminal app that rewrites removable flash media in place to refresh NAND data retention"
 license = "MIT"
 readme = "README.md"
