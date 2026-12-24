@@ -432,8 +432,8 @@ fn render_confirm(
     let armed = input == "REFRESH";
     let mut lines = vec![
         Line::from(Span::styled(
-            "DESTRUCTIVE OPERATION: every byte on this device will be rewritten in place.",
-            bold(Style::default().fg(ERROR)),
+            "IN-PLACE REWRITE: every byte is read and written back unchanged; no data is erased or replaced.",
+            bold(Style::default().fg(WARN)),
         )),
         Line::from(""),
         Line::from(vec![
@@ -450,7 +450,7 @@ fn render_confirm(
         Line::from(format!("Mode: {}", mode_label(verify))),
         Line::from(""),
         Line::from(Span::styled(
-            "Mounted volumes will be unmounted first. A power loss or unplug during refresh can corrupt files.",
+            "Mounted volumes will be unmounted first. An error, power loss, or unplug during the rewrite can corrupt files; keep backups.",
             Style::default().fg(WARN),
         )),
         Line::from(""),
@@ -991,7 +991,9 @@ mod tests {
             vec![sample_device()],
         );
         let text = draw(&app, 110, 30);
-        assert!(text.contains("DESTRUCTIVE OPERATION"));
+        assert!(text.contains("IN-PLACE REWRITE"));
+        assert!(text.contains("no data is erased or replaced"));
+        assert!(!text.contains("DESTRUCTIVE"));
         assert!(text.contains("> REF"));
         assert!(text.contains("Not armed yet"));
         assert!(text.contains("Type REFRESH"));
