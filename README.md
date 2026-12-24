@@ -81,6 +81,8 @@ sudo ./flashrefresh
 
 The terminal must be at least 80 x 24 and interactive. If stdin/stdout is not a TTY, `flashrefresh` exits with status 2 and points to `flashrefresh list`.
 
+During a verified refresh, the progress bar tracks the current pass and is always bounded by the device capacity. It resets for the readback pass while the `Refreshed` and `Verified` totals keep accumulating.
+
 ### Refresh safety behavior
 
 - **Eligibility checks:** boot/system/internal disks, fixed disks, read-only media, virtual devices, zero-size devices, active swap, and devices carrying critical system mounts are excluded.

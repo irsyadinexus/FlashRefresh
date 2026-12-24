@@ -697,6 +697,7 @@ mod tests {
             bytes_verified: 0,
             current_offset: 0,
             elapsed: Duration::from_secs(1),
+            phase_elapsed: Duration::from_secs(1),
         };
         h.app.handle_event(AppEvent::Progress(progress.clone()));
         match &h.app.screen {

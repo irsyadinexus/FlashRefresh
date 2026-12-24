@@ -139,6 +139,7 @@ where
         bytes_verified: 0,
         current_offset: 0,
         elapsed: started.elapsed(),
+        phase_elapsed: started.elapsed(),
     });
 
     // Pass 1: read, optionally hash, rewrite identical bytes.
@@ -179,6 +180,7 @@ where
             bytes_verified: 0,
             current_offset: offset,
             elapsed: started.elapsed(),
+            phase_elapsed: started.elapsed(),
         });
     }
 
@@ -189,6 +191,7 @@ where
 
     // Pass 2: re-read and compare against the hashes from pass 1.
     if options.verify {
+        let verify_phase_started = Instant::now();
         progress(RefreshProgress {
             phase: RefreshPhase::Verifying,
             bytes_done: 0,
@@ -199,6 +202,7 @@ where
             bytes_verified: 0,
             current_offset: 0,
             elapsed: started.elapsed(),
+            phase_elapsed: verify_phase_started.elapsed(),
         });
 
         for index in 0..chunks_total {
@@ -237,6 +241,7 @@ where
                 bytes_verified,
                 current_offset: offset,
                 elapsed: started.elapsed(),
+                phase_elapsed: verify_phase_started.elapsed(),
             });
         }
     }
@@ -252,6 +257,7 @@ where
         bytes_verified,
         current_offset: total.saturating_sub(1),
         elapsed,
+        phase_elapsed: elapsed,
     });
 
     Ok(RefreshCompletion::Completed(RefreshOutcome {

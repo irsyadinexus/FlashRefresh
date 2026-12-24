@@ -96,7 +96,10 @@ pub struct RefreshProgress {
     /// Bytes read back and verified so far.
     pub bytes_verified: u64,
     pub current_offset: u64,
+    /// Time elapsed since the whole refresh started.
     pub elapsed: Duration,
+    /// Time elapsed in the current phase.
+    pub phase_elapsed: Duration,
 }
 
 impl RefreshProgress {

@@ -507,27 +507,13 @@ fn phase_description(phase: RefreshPhase, verify: bool) -> String {
     }
 }
 
-fn overall_work(
-    progress: Option<&RefreshProgress>,
-    size_bytes: u64,
-    verify: bool,
-) -> (u64, u64, f64) {
-    let base_total = progress
+fn phase_progress(progress: Option<&RefreshProgress>, size_bytes: u64) -> (u64, u64, f64) {
+    let total = progress
         .map(|progress| progress.bytes_total)
         .filter(|total| *total > 0)
         .unwrap_or(size_bytes);
-    let total = if verify {
-        base_total.saturating_mul(2)
-    } else {
-        base_total
-    };
     let done = progress
-        .map(|progress| {
-            progress
-                .bytes_refreshed
-                .saturating_add(progress.bytes_verified)
-                .min(total)
-        })
+        .map(|progress| progress.bytes_done.min(total))
         .unwrap_or(0);
     let fraction = if total == 0 {
         0.0
@@ -556,7 +542,7 @@ fn render_running(
     ])
     .split(inner);
 
-    let (done, total, fraction) = overall_work(progress, device.size_bytes, verify);
+    let (done, total, fraction) = phase_progress(progress, device.size_bytes);
     let phase_style = bold(Style::default().fg(if cancel_requested { WARN } else { ACCENT }));
     let summary = vec![
         Line::from(vec![
@@ -581,7 +567,8 @@ fn render_running(
 
     let gauge_label = if progress.is_some() {
         format!(
-            "{:.1}%  {} of {} total work",
+            "{}: {:.1}%  {} of {}",
+            phase.label(),
             fraction * 100.0,
             human_bytes(done),
             human_bytes(total)
@@ -598,7 +585,7 @@ fn render_running(
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Overall progress "),
+                .title(" Phase progress "),
         )
         .gauge_style(gauge_style)
         .ratio(fraction)
@@ -608,12 +595,13 @@ fn render_running(
     let elapsed = progress
         .map(|p| p.elapsed)
         .unwrap_or_else(|| started.elapsed());
+    let phase_elapsed = progress.map(|p| p.phase_elapsed).unwrap_or_default();
     let speed = progress
-        .map(|_| throughput(done, elapsed))
+        .map(|_| throughput(done, phase_elapsed))
         .unwrap_or_else(|| "--".to_string());
     let remaining = total.saturating_sub(done);
     let eta_text = match progress {
-        Some(_) => eta(remaining, done, elapsed)
+        Some(_) => eta(remaining, done, phase_elapsed)
             .map(human_duration)
             .unwrap_or_else(|| "--".to_string()),
         None => "--".to_string(),
@@ -634,10 +622,9 @@ fn render_running(
             chunk_text
         )),
         Line::from(format!(
-            "Refreshed: {}   Verified: {}   Overall: {:.1}%",
+            "Refreshed: {}   Verified: {}",
             human_bytes(refreshed),
-            human_bytes(verified),
-            fraction * 100.0
+            human_bytes(verified)
         )),
         Line::from(format!(
             "Current offset: {} bytes   Chunk size: {}",
@@ -898,16 +885,18 @@ mod tests {
     }
 
     fn progress(phase: RefreshPhase) -> RefreshProgress {
+        let verifying = phase == RefreshPhase::Verifying;
         RefreshProgress {
             phase,
             bytes_done: 8192,
             bytes_total: 16_384,
             chunks_done: 2,
             chunks_total: 4,
-            bytes_refreshed: 16_384,
-            bytes_verified: 0,
+            bytes_refreshed: if verifying { 16_384 } else { 8_192 },
+            bytes_verified: if verifying { 8_192 } else { 0 },
             current_offset: 8192,
             elapsed: Duration::from_secs(2),
+            phase_elapsed: Duration::from_secs(1),
         }
     }
 
@@ -1072,9 +1061,13 @@ mod tests {
         assert!(text.contains("Verifying"));
         assert!(text.contains("pass 2 of 2"));
         assert!(
-            text.contains("50.0%"),
-            "16 KiB verified of 32 KiB total work: {text}"
+            text.contains("Verifying: 50.0%  8.0 KiB of 16.0 KiB"),
+            "phase progress should use the device capacity: {text}"
         );
+        assert!(text.contains("Refreshed: 16.0 KiB"));
+        assert!(text.contains("Verified: 8.0 KiB"));
+        assert!(!text.contains("32.0 KiB"));
+        assert!(!text.contains("total work"));
         assert!(text.contains("Chunks processed") || text.contains("Phase chunks: 2/4"));
 
         let app = App::for_tests(
@@ -1093,6 +1086,47 @@ mod tests {
         assert!(text.contains("Cancellation requested"));
         assert!(text.contains("Cancelling safely"));
         assert!(text.contains("will be flushed"));
+    }
+
+    #[test]
+    fn progress_bar_is_bounded_by_device_capacity() {
+        let device = sample_device();
+        let half = device.size_bytes / 2;
+        let progress = RefreshProgress {
+            phase: RefreshPhase::Verifying,
+            bytes_done: half,
+            bytes_total: device.size_bytes,
+            chunks_done: 2,
+            chunks_total: 4,
+            bytes_refreshed: device.size_bytes,
+            bytes_verified: half,
+            current_offset: half,
+            elapsed: Duration::from_secs(10),
+            phase_elapsed: Duration::from_secs(5),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let app = App::for_tests(
+            Screen::Running {
+                device: device.clone(),
+                verify: true,
+                phase: RefreshPhase::Verifying,
+                progress: Some(progress),
+                cancel_requested: false,
+                started: Instant::now(),
+                cancel,
+            },
+            vec![device],
+        );
+        let text = draw(&app, 120, 30);
+        assert!(text.contains("Phase progress"), "{text}");
+        assert!(
+            text.contains("Verifying: 50.0%  29.0 GiB of 58.0 GiB"),
+            "{text}"
+        );
+        assert!(text.contains("Refreshed: 58.0 GiB"), "{text}");
+        assert!(text.contains("Verified: 29.0 GiB"), "{text}");
+        assert!(!text.contains("116.0 GiB"), "{text}");
+        assert!(!text.contains("total work"), "{text}");
     }
 
     #[test]
