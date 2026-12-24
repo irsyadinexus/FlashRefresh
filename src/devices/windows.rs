@@ -20,7 +20,8 @@ $disks = @(Get-Disk | ForEach-Object {
             PartitionNumber = $p.PartitionNumber
             DriveLetter = if ($p.DriveLetter) { [string]$p.DriveLetter } else { $null }
             AccessPaths = @($p.AccessPaths | Where-Object { $_ })
-            Size = $p.Size
+            Offset = [int64]$p.Offset
+            Size = [int64]$p.Size
             FileSystem = if ($vol) { [string]$vol.FileSystem } else { '' }
             Label = if ($vol) { [string]$vol.FileSystemLabel } else { '' }
         }
@@ -114,6 +115,10 @@ struct WinPartition {
     #[serde(default, deserialize_with = "one_or_many")]
     access_paths: Vec<String>,
     #[serde(default)]
+    offset: u64,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
     file_system: Option<String>,
     #[serde(default)]
     label: Option<String>,
@@ -187,12 +192,19 @@ fn build_volumes(disk: &WinDisk) -> Vec<VolumeInfo> {
                 .cloned()
                 .unwrap_or_else(|| format!("Partition {}", partition.partition_number))
         };
+        let size_bytes = if partition.size > 0 {
+            partition.size
+        } else {
+            disk.size.saturating_sub(partition.offset)
+        };
         volumes.push(VolumeInfo {
             device,
             label,
             file_system,
             mount_points,
             lock_paths,
+            offset_bytes: partition.offset,
+            size_bytes,
         });
     }
     volumes
@@ -607,7 +619,7 @@ mod tests {
       "Disks": [
         {"Number":0,"FriendlyName":"SAMSUNG NVMe","Model":"SAMSUNG NVMe","Size":256060514304,"LogicalSectorSize":512,"BusType":"NVMe","IsBoot":true,"IsSystem":true,"IsOffline":false,"IsReadOnly":false,"Partitions":[{"PartitionNumber":1,"DriveLetter":"C","AccessPaths":["C:\\","\\\\?\\Volume{0000-0000}\\"]}],"InterfaceType":"SCSI","MediaType":"Fixed hard disk media","CimModel":"SAMSUNG NVMe"},
         {"Number":1,"FriendlyName":"External HDD","Model":"External HDD","Size":2000398934016,"LogicalSectorSize":512,"BusType":"USB","IsBoot":false,"IsSystem":false,"IsOffline":false,"IsReadOnly":false,"Partitions":[{"PartitionNumber":1,"DriveLetter":"E","AccessPaths":["E:\\","\\\\?\\Volume{1111-1111}\\"],"FileSystem":"NTFS","Label":"BACKUP"}],"InterfaceType":"USB","MediaType":"External hard disk media","CimModel":"External HDD"},
-        {"Number":2,"FriendlyName":"Generic STORAGE DEVICE","Model":"STORAGE DEVICE","Size":62239277056,"LogicalSectorSize":512,"BusType":"USB","IsBoot":false,"IsSystem":false,"IsOffline":false,"IsReadOnly":false,"Partitions":[{"PartitionNumber":1,"DriveLetter":"D","AccessPaths":["D:\\","\\\\?\\Volume{c2dac62f-fd95-11f1-927d-f8633f183f61}\\"],"FileSystem":"exFAT","Label":""}],"InterfaceType":"USB","MediaType":"Removable Media","CimModel":"Generic STORAGE DEVICE USB Device"},
+        {"Number":2,"FriendlyName":"Generic STORAGE DEVICE","Model":"STORAGE DEVICE","Size":62239277056,"LogicalSectorSize":512,"BusType":"USB","IsBoot":false,"IsSystem":false,"IsOffline":false,"IsReadOnly":false,"Partitions":[{"PartitionNumber":1,"DriveLetter":"D","AccessPaths":["D:\\","\\\\?\\Volume{c2dac62f-fd95-11f1-927d-f8633f183f61}\\"],"Offset":1048576,"Size":62238228480,"FileSystem":"exFAT","Label":""}],"InterfaceType":"USB","MediaType":"Removable Media","CimModel":"Generic STORAGE DEVICE USB Device"},
         {"Number":3,"FriendlyName":"SD Card Reader","Model":"SD Card Reader","Size":31914983424,"LogicalSectorSize":4096,"BusType":"SD","IsBoot":false,"IsSystem":false,"IsOffline":false,"IsReadOnly":false,"Partitions":[{"PartitionNumber":1,"DriveLetter":"F","AccessPaths":["F:\\","\\\\?\\Volume{3333-3333}\\"],"FileSystem":"FAT32","Label":"CAMERA"}],"InterfaceType":"USB","MediaType":"Removable Media","CimModel":"SD Card Reader"},
         {"Number":4,"FriendlyName":"Boot USB","Model":"Boot USB","Size":31138512896,"LogicalSectorSize":512,"BusType":"USB","IsBoot":true,"IsSystem":false,"IsOffline":false,"IsReadOnly":false,"Partitions":[],"InterfaceType":"USB","MediaType":"Removable Media","CimModel":"Boot USB"},
         {"Number":5,"FriendlyName":"Read Only USB","Model":"Read Only USB","Size":16000000000,"LogicalSectorSize":512,"BusType":"USB","IsBoot":false,"IsSystem":false,"IsOffline":false,"IsReadOnly":true,"Partitions":[],"InterfaceType":"USB","MediaType":"Removable Media","CimModel":"Read Only USB"},
@@ -645,6 +657,8 @@ mod tests {
             volume.lock_paths,
             vec![r"\\?\Volume{c2dac62f-fd95-11f1-927d-f8633f183f61}\"]
         );
+        assert_eq!(volume.offset_bytes, 1_048_576);
+        assert_eq!(volume.size_bytes, 62_238_228_480);
         assert!(volume.is_mounted());
     }
 

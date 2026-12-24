@@ -5,7 +5,7 @@ use std::time::Instant;
 use thiserror::Error;
 
 use crate::model::{
-    RefreshCompletion, RefreshOptions, RefreshOutcome, RefreshPhase, RefreshProgress,
+    ByteRange, RefreshCompletion, RefreshOptions, RefreshOutcome, RefreshPhase, RefreshProgress,
 };
 use crate::raw::{AlignedBuffer, BlockIo, io_alignment};
 
@@ -20,6 +20,18 @@ pub enum RefreshError {
     InvalidSectorSize(u32),
     #[error("device size {size} is not a multiple of logical sector size {sector}")]
     UnalignedDevice { size: u64, sector: u32 },
+    #[error("occupied-only refresh produced no byte ranges")]
+    NoRanges,
+    #[error("total size of refresh byte ranges overflowed")]
+    InvalidRangeSum,
+    #[error("byte range at offset {offset} length {len} overflows")]
+    RangeOverflow { offset: u64, len: u64 },
+    #[error("byte range at offset {offset} length {len} is outside device size {total}")]
+    RangeOutOfBounds { offset: u64, len: u64, total: u64 },
+    #[error(
+        "byte range at offset {offset} length {len} is not aligned to logical sector size {sector}"
+    )]
+    UnalignedRange { offset: u64, len: u64, sector: u32 },
     #[error("not enough memory to store verification hashes for {chunks} chunks")]
     HashMemory { chunks: u64 },
     #[error("read failed at byte offset {offset}: {source}")]
@@ -71,12 +83,42 @@ pub fn run_refresh<F>(
 where
     F: FnMut(RefreshProgress),
 {
-    run_refresh_with_chunk_size(io, options, cancel, progress, DEFAULT_CHUNK_SIZE)
+    run_refresh_ranges(io, options, None, cancel, progress)
 }
 
+/// Refresh only the supplied byte ranges (for example the occupied blocks of
+/// a filesystem). If `ranges` is `None`, the whole device is refreshed.
+pub fn run_refresh_ranges<F>(
+    io: &mut dyn BlockIo,
+    options: RefreshOptions,
+    ranges: Option<&[ByteRange]>,
+    cancel: &AtomicBool,
+    progress: F,
+) -> Result<RefreshCompletion, RefreshError>
+where
+    F: FnMut(RefreshProgress),
+{
+    run_refresh_ranges_with_chunk_size(io, options, ranges, cancel, progress, DEFAULT_CHUNK_SIZE)
+}
+
+#[cfg(test)]
 fn run_refresh_with_chunk_size<F>(
     io: &mut dyn BlockIo,
     options: RefreshOptions,
+    cancel: &AtomicBool,
+    progress: F,
+    requested_chunk_size: u64,
+) -> Result<RefreshCompletion, RefreshError>
+where
+    F: FnMut(RefreshProgress),
+{
+    run_refresh_ranges_with_chunk_size(io, options, None, cancel, progress, requested_chunk_size)
+}
+
+fn run_refresh_ranges_with_chunk_size<F>(
+    io: &mut dyn BlockIo,
+    options: RefreshOptions,
+    ranges: Option<&[ByteRange]>,
     cancel: &AtomicBool,
     mut progress: F,
     requested_chunk_size: u64,
@@ -107,7 +149,13 @@ where
     }
     let chunk_len =
         usize::try_from(chunk_size).map_err(|_| RefreshError::InvalidSectorSize(sector))?;
-    let chunks_total = total.div_ceil(chunk_size);
+    let chunks = build_chunks(ranges, total, sector, chunk_size)?;
+    let chunks_total =
+        u64::try_from(chunks.len()).map_err(|_| RefreshError::HashMemory { chunks: u64::MAX })?;
+    let planned_total = chunks.iter().try_fold(0_u64, |sum, chunk| {
+        sum.checked_add(chunk.len)
+            .ok_or(RefreshError::InvalidRangeSum)
+    })?;
 
     let mut buffer =
         AlignedBuffer::new(alignment, chunk_len).map_err(|_| RefreshError::HashMemory {
@@ -116,11 +164,8 @@ where
 
     let mut hashes: Vec<[u8; 32]> = Vec::new();
     if options.verify {
-        let count = usize::try_from(chunks_total).map_err(|_| RefreshError::HashMemory {
-            chunks: chunks_total,
-        })?;
         hashes
-            .try_reserve_exact(count)
+            .try_reserve_exact(chunks.len())
             .map_err(|_| RefreshError::HashMemory {
                 chunks: chunks_total,
             })?;
@@ -132,7 +177,7 @@ where
     progress(RefreshProgress {
         phase: RefreshPhase::Refreshing,
         bytes_done: 0,
-        bytes_total: total,
+        bytes_total: planned_total,
         chunks_done: 0,
         chunks_total,
         bytes_refreshed: 0,
@@ -143,7 +188,8 @@ where
     });
 
     // Pass 1: read, optionally hash, rewrite identical bytes.
-    for index in 0..chunks_total {
+    for (index, chunk_spec) in chunks.iter().enumerate() {
+        let index_u64 = index as u64;
         if cancel.load(Ordering::Relaxed) {
             // Never leave a partially written chunk or dirty write cache behind.
             io.flush()
@@ -151,14 +197,14 @@ where
             return Ok(RefreshCompletion::Cancelled {
                 bytes_refreshed,
                 bytes_verified: 0,
-                chunks_done: index,
+                chunks_done: index_u64,
                 chunks_total,
                 phase: RefreshPhase::Refreshing,
             });
         }
 
-        let offset = index * chunk_size;
-        let len = (total - offset).min(chunk_size) as usize;
+        let offset = chunk_spec.offset;
+        let len = chunk_spec.len as usize;
         let chunk = &mut buffer.as_mut_slice()[..len];
 
         io.read_exact_at(offset, chunk)
@@ -173,8 +219,8 @@ where
         progress(RefreshProgress {
             phase: RefreshPhase::Refreshing,
             bytes_done: bytes_refreshed,
-            bytes_total: total,
-            chunks_done: index + 1,
+            bytes_total: planned_total,
+            chunks_done: index_u64 + 1,
             chunks_total,
             bytes_refreshed,
             bytes_verified: 0,
@@ -195,7 +241,7 @@ where
         progress(RefreshProgress {
             phase: RefreshPhase::Verifying,
             bytes_done: 0,
-            bytes_total: total,
+            bytes_total: planned_total,
             chunks_done: 0,
             chunks_total,
             bytes_refreshed,
@@ -205,28 +251,29 @@ where
             phase_elapsed: verify_phase_started.elapsed(),
         });
 
-        for index in 0..chunks_total {
+        for (index, chunk_spec) in chunks.iter().enumerate() {
+            let index_u64 = index as u64;
             if cancel.load(Ordering::Relaxed) {
                 return Ok(RefreshCompletion::Cancelled {
                     bytes_refreshed,
                     bytes_verified,
-                    chunks_done: index,
+                    chunks_done: index_u64,
                     chunks_total,
                     phase: RefreshPhase::Verifying,
                 });
             }
 
-            let offset = index * chunk_size;
-            let len = (total - offset).min(chunk_size) as usize;
+            let offset = chunk_spec.offset;
+            let len = chunk_spec.len as usize;
             let chunk = &mut buffer.as_mut_slice()[..len];
 
             io.read_exact_at(offset, chunk)
                 .map_err(|source| RefreshError::VerifyRead { offset, source })?;
             let actual = *blake3::hash(chunk).as_bytes();
-            if actual != hashes[index as usize] {
+            if actual != hashes[index] {
                 return Err(RefreshError::VerifyMismatch {
                     offset,
-                    chunk: index,
+                    chunk: index_u64,
                 });
             }
 
@@ -234,8 +281,8 @@ where
             progress(RefreshProgress {
                 phase: RefreshPhase::Verifying,
                 bytes_done: bytes_verified,
-                bytes_total: total,
-                chunks_done: index + 1,
+                bytes_total: planned_total,
+                chunks_done: index_u64 + 1,
                 chunks_total,
                 bytes_refreshed,
                 bytes_verified,
@@ -247,15 +294,19 @@ where
     }
 
     let elapsed = started.elapsed();
+    let final_offset = chunks
+        .last()
+        .map(|chunk| chunk.offset + chunk.len.saturating_sub(1))
+        .unwrap_or(0);
     progress(RefreshProgress {
         phase: RefreshPhase::Finishing,
-        bytes_done: total,
-        bytes_total: total,
+        bytes_done: planned_total,
+        bytes_total: planned_total,
         chunks_done: chunks_total,
         chunks_total,
         bytes_refreshed,
         bytes_verified,
-        current_offset: total.saturating_sub(1),
+        current_offset: final_offset,
         elapsed,
         phase_elapsed: elapsed,
     });
@@ -267,6 +318,86 @@ where
         chunks_total,
         elapsed,
     }))
+}
+
+fn build_chunks(
+    ranges: Option<&[ByteRange]>,
+    total: u64,
+    sector: u32,
+    chunk_size: u64,
+) -> Result<Vec<ByteRange>, RefreshError> {
+    let sector_u64 = u64::from(sector);
+    let merged = match ranges {
+        None => vec![ByteRange {
+            offset: 0,
+            len: total,
+        }],
+        Some(ranges) => {
+            let mut checked = Vec::with_capacity(ranges.len());
+            for range in ranges {
+                if range.len == 0 {
+                    continue;
+                }
+                let end =
+                    range
+                        .offset
+                        .checked_add(range.len)
+                        .ok_or(RefreshError::RangeOverflow {
+                            offset: range.offset,
+                            len: range.len,
+                        })?;
+                if end > total {
+                    return Err(RefreshError::RangeOutOfBounds {
+                        offset: range.offset,
+                        len: range.len,
+                        total,
+                    });
+                }
+                if !range.offset.is_multiple_of(sector_u64) || !range.len.is_multiple_of(sector_u64)
+                {
+                    return Err(RefreshError::UnalignedRange {
+                        offset: range.offset,
+                        len: range.len,
+                        sector,
+                    });
+                }
+                checked.push(*range);
+            }
+            if checked.is_empty() {
+                return Err(RefreshError::NoRanges);
+            }
+            checked.sort_by_key(|range| (range.offset, range.len));
+            let mut merged: Vec<ByteRange> = Vec::with_capacity(checked.len());
+            for range in checked {
+                let end = range.offset + range.len;
+                if let Some(last) = merged.last_mut() {
+                    let last_end = last.offset + last.len;
+                    if range.offset <= last_end {
+                        let new_end = last_end.max(end);
+                        last.len = new_end - last.offset;
+                        continue;
+                    }
+                }
+                merged.push(range);
+            }
+            merged
+        }
+    };
+
+    let mut chunks = Vec::new();
+    for range in merged {
+        let end = range.offset + range.len;
+        let mut offset = range.offset;
+        while offset < end {
+            let len = (end - offset).min(chunk_size);
+            chunks.push(ByteRange { offset, len });
+            offset += len;
+        }
+    }
+    if chunks.is_empty() {
+        return Err(RefreshError::NoRanges);
+    }
+    Ok(chunks)
 }
 
 #[cfg(test)]
@@ -290,6 +421,8 @@ mod tests {
         writes: usize,
         fail_read_after_first_pass: bool,
         first_pass_reads: usize,
+        read_offsets: Vec<u64>,
+        write_offsets: Vec<u64>,
     }
 
     impl TestIo {
@@ -312,6 +445,8 @@ mod tests {
                 writes: 0,
                 fail_read_after_first_pass: false,
                 first_pass_reads: 0,
+                read_offsets: Vec::new(),
+                write_offsets: Vec::new(),
             }
         }
     }
@@ -327,6 +462,7 @@ mod tests {
 
         fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
             self.reads += 1;
+            self.read_offsets.push(offset);
             let is_verify = self.cache_invalidated;
             if self.read_error_at == Some(offset) && !is_verify {
                 return Err(io::Error::other("injected read error"));
@@ -351,6 +487,7 @@ mod tests {
 
         fn write_all_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
             self.writes += 1;
+            self.write_offsets.push(offset);
             if self.write_error_at == Some(offset) {
                 return Err(io::Error::other("injected write error"));
             }
@@ -387,7 +524,10 @@ mod tests {
         let mut events = Vec::new();
         let result = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &no_cancel(),
             |event| events.push(event),
             2048,
@@ -434,7 +574,10 @@ mod tests {
         let mut events = Vec::new();
         let result = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: false },
+            RefreshOptions {
+                verify: false,
+                occupied_only: false,
+            },
             &no_cancel(),
             |event| events.push(event),
             4096,
@@ -466,7 +609,10 @@ mod tests {
         io.corrupt_verify_at = Some(4096);
         let error = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &no_cancel(),
             |_| {},
             4096,
@@ -487,7 +633,10 @@ mod tests {
         io.read_error_at = Some(4096);
         let error = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &no_cancel(),
             |_| {},
             4096,
@@ -507,7 +656,10 @@ mod tests {
         io.write_error_at = Some(4096);
         let error = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &no_cancel(),
             |_| {},
             4096,
@@ -524,7 +676,10 @@ mod tests {
         io.flush_error = true;
         let error = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &no_cancel(),
             |_| {},
             4096,
@@ -536,7 +691,10 @@ mod tests {
         io.invalidate_error = true;
         let error = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &no_cancel(),
             |_| {},
             4096,
@@ -552,7 +710,10 @@ mod tests {
         io.fail_read_after_first_pass = true;
         let error = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &no_cancel(),
             |_| {},
             4096,
@@ -569,7 +730,10 @@ mod tests {
         let mut seen = 0;
         let result = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &cancel,
             |_| {
                 seen += 1;
@@ -611,7 +775,10 @@ mod tests {
         let mut verify_events = 0;
         let result = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: true },
+            RefreshOptions {
+                verify: true,
+                occupied_only: false,
+            },
             &cancel,
             |event| {
                 if event.phase == RefreshPhase::Verifying {
@@ -690,11 +857,168 @@ mod tests {
     }
 
     #[test]
+    fn occupied_ranges_only_read_and_write_selected_chunks() {
+        let mut io = TestIo::new(20 * 4096, 512);
+        let original = io.data.clone();
+        let ranges = [
+            ByteRange {
+                offset: 4096,
+                len: 4096,
+            },
+            ByteRange {
+                offset: 12_288,
+                len: 8192,
+            },
+        ];
+        let mut events = Vec::new();
+        let result = run_refresh_ranges_with_chunk_size(
+            &mut io,
+            RefreshOptions {
+                verify: true,
+                occupied_only: true,
+            },
+            Some(&ranges),
+            &no_cancel(),
+            |event| events.push(event),
+            4096,
+        )
+        .unwrap();
+
+        assert_eq!(io.data, original);
+        assert_eq!(io.write_offsets, vec![4096, 12_288, 16_384]);
+        assert_eq!(
+            io.read_offsets,
+            vec![4096, 12_288, 16_384, 4096, 12_288, 16_384]
+        );
+        match result {
+            RefreshCompletion::Completed(outcome) => {
+                assert_eq!(outcome.bytes_refreshed, 12_288);
+                assert_eq!(outcome.bytes_verified, 12_288);
+                assert!(outcome.verified);
+                assert_eq!(outcome.chunks_total, 3);
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        let refresh_events: Vec<_> = events
+            .iter()
+            .filter(|event| event.phase == RefreshPhase::Refreshing)
+            .collect();
+        assert_eq!(refresh_events.first().unwrap().bytes_total, 12_288);
+        assert_eq!(refresh_events.last().unwrap().bytes_done, 12_288);
+        let verify_events: Vec<_> = events
+            .iter()
+            .filter(|event| event.phase == RefreshPhase::Verifying)
+            .collect();
+        assert_eq!(verify_events.first().unwrap().bytes_total, 12_288);
+        assert_eq!(verify_events.last().unwrap().bytes_done, 12_288);
+        assert_eq!(events.last().unwrap().bytes_total, 12_288);
+        assert_eq!(events.last().unwrap().current_offset, 20_479);
+    }
+
+    #[test]
+    fn range_verification_mismatch_reports_planned_chunk_index() {
+        let mut io = TestIo::new(20 * 4096, 512);
+        io.corrupt_verify_at = Some(12_288);
+        let ranges = [
+            ByteRange {
+                offset: 4096,
+                len: 4096,
+            },
+            ByteRange {
+                offset: 12_288,
+                len: 8192,
+            },
+        ];
+        let error = run_refresh_ranges_with_chunk_size(
+            &mut io,
+            RefreshOptions {
+                verify: true,
+                occupied_only: true,
+            },
+            Some(&ranges),
+            &no_cancel(),
+            |_| {},
+            4096,
+        )
+        .unwrap_err();
+        match error {
+            RefreshError::VerifyMismatch { offset, chunk } => {
+                assert_eq!(offset, 12_288);
+                assert_eq!(chunk, 1);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_or_empty_ranges() {
+        let mut io = TestIo::new(8192, 512);
+        let cancel = no_cancel();
+        let empty: [ByteRange; 0] = [];
+        assert!(matches!(
+            run_refresh_ranges_with_chunk_size(
+                &mut io,
+                RefreshOptions::default(),
+                Some(&empty),
+                &cancel,
+                |_| {},
+                4096
+            ),
+            Err(RefreshError::NoRanges)
+        ));
+
+        let unaligned = [ByteRange {
+            offset: 100,
+            len: 1024,
+        }];
+        assert!(matches!(
+            run_refresh_ranges_with_chunk_size(
+                &mut io,
+                RefreshOptions::default(),
+                Some(&unaligned),
+                &cancel,
+                |_| {},
+                4096
+            ),
+            Err(RefreshError::UnalignedRange {
+                offset: 100,
+                len: 1024,
+                sector: 512
+            })
+        ));
+
+        let out_of_bounds = [ByteRange {
+            offset: 4096,
+            len: 8192,
+        }];
+        assert!(matches!(
+            run_refresh_ranges_with_chunk_size(
+                &mut io,
+                RefreshOptions::default(),
+                Some(&out_of_bounds),
+                &cancel,
+                |_| {},
+                4096
+            ),
+            Err(RefreshError::RangeOutOfBounds {
+                offset: 4096,
+                len: 8192,
+                total: 8192
+            })
+        ));
+        assert_eq!(io.reads, 0);
+        assert_eq!(io.writes, 0);
+    }
+
+    #[test]
     fn chunk_size_rounds_up_to_sector_multiple() {
         let mut io = TestIo::new(16_384, 4096);
         let result = run_refresh_with_chunk_size(
             &mut io,
-            RefreshOptions { verify: false },
+            RefreshOptions {
+                verify: false,
+                occupied_only: false,
+            },
             &no_cancel(),
             |_| {},
             5000,

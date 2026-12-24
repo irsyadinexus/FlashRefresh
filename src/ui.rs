@@ -1,7 +1,7 @@
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Cell, Gauge, Paragraph, Row, Table, TableState, Wrap};
 
-use crate::app::{App, Screen};
+use crate::app::{App, OptionFocus, Screen};
 use crate::devices;
 use crate::format::{eta, grouped_u64, human_bytes, human_duration, throughput};
 use crate::model::{DeviceInfo, RefreshCompletion, RefreshOutcome, RefreshPhase, RefreshProgress};
@@ -89,11 +89,12 @@ fn volume_details(device: &DeviceInfo) -> String {
         .join("; ")
 }
 
-fn mode_label(verify: bool) -> &'static str {
-    if verify {
-        "Refresh + verify readback (recommended)"
-    } else {
-        "Refresh only (no verification)"
+fn mode_label(verify: bool, occupied_only: bool) -> &'static str {
+    match (verify, occupied_only) {
+        (true, false) => "Refresh + verify readback (recommended)",
+        (false, false) => "Refresh only (no verification)",
+        (true, true) => "Occupied blocks + verify readback",
+        (false, true) => "Occupied blocks only (no verification)",
     }
 }
 
@@ -193,10 +194,21 @@ fn render_body(frame: &mut Frame, area: Rect, app: &App) {
         Screen::Options {
             device_index,
             verify,
-        } => render_options(frame, inner, app, *device_index, *verify),
+            occupied_only,
+            focus,
+        } => render_options(
+            frame,
+            inner,
+            app,
+            *device_index,
+            *verify,
+            *occupied_only,
+            *focus,
+        ),
         Screen::Confirm {
             device_index,
             verify,
+            occupied_only,
             input,
             error,
         } => render_confirm(
@@ -205,12 +217,14 @@ fn render_body(frame: &mut Frame, area: Rect, app: &App) {
             app,
             *device_index,
             *verify,
+            *occupied_only,
             input,
             error.as_deref(),
         ),
         Screen::Running {
             device,
             verify,
+            occupied_only,
             phase,
             progress,
             cancel_requested,
@@ -221,6 +235,7 @@ fn render_body(frame: &mut Frame, area: Rect, app: &App) {
             inner,
             device,
             *verify,
+            *occupied_only,
             *phase,
             progress.as_ref(),
             *cancel_requested,
@@ -229,6 +244,7 @@ fn render_body(frame: &mut Frame, area: Rect, app: &App) {
         Screen::Finished {
             device,
             verify,
+            occupied_only,
             report,
             progress,
         } => render_finished(
@@ -236,6 +252,7 @@ fn render_body(frame: &mut Frame, area: Rect, app: &App) {
             inner,
             device,
             *verify,
+            *occupied_only,
             &report.result,
             &report.notes,
             report.elapsed,
@@ -346,7 +363,19 @@ fn render_device_list(frame: &mut Frame, inner: Rect, app: &App) {
     frame.render_stateful_widget(table, inner, &mut state);
 }
 
-fn render_options(frame: &mut Frame, inner: Rect, app: &App, device_index: usize, verify: bool) {
+fn option_marker(focused: bool) -> &'static str {
+    if focused { "> " } else { "  " }
+}
+
+fn render_options(
+    frame: &mut Frame,
+    inner: Rect,
+    app: &App,
+    device_index: usize,
+    verify: bool,
+    occupied_only: bool,
+    focus: OptionFocus,
+) {
     let Some(device) = app.devices.get(device_index) else {
         frame.render_widget(
             Paragraph::new("Selected device is no longer available."),
@@ -362,7 +391,7 @@ fn render_options(frame: &mut Frame, inner: Rect, app: &App, device_index: usize
             Span::raw(format!("  [{}]", device.bus)),
         ]),
         Line::from(format!(
-            "Path: {}   Capacity: {} ({} bytes)   Sector: {} B",
+            "Path: {}   {} ({} B)   sector {} B",
             device.raw_path,
             human_bytes(device.size_bytes),
             grouped_u64(device.size_bytes),
@@ -370,10 +399,12 @@ fn render_options(frame: &mut Frame, inner: Rect, app: &App, device_index: usize
         )),
         Line::from(format!("Volumes: {}", volume_details(device))),
         Line::from(""),
-        Line::from("Every byte is read, written back unchanged in place, and flushed."),
-        Line::from(
-            "Any mounted volumes are unmounted first. Do not unplug the device during refresh.",
-        ),
+        Line::from(if occupied_only {
+            "Only allocated filesystem blocks and metadata are rewritten unchanged."
+        } else {
+            "Every byte is read, written back unchanged in place, and flushed."
+        }),
+        Line::from("Mounted volumes are unmounted first; never unplug the device during refresh."),
         Line::from(Span::styled(
             "Back up important data first. Refresh cannot repair already-corrupt data.",
             Style::default().fg(WARN),
@@ -381,29 +412,72 @@ fn render_options(frame: &mut Frame, inner: Rect, app: &App, device_index: usize
         Line::from(""),
     ];
 
-    let checkbox = if verify { "[x]" } else { "[ ]" };
-    let toggle_style = if verify {
+    let verify_style = if verify {
         bold(Style::default().fg(OK))
     } else {
         bold(Style::default().fg(WARN))
     };
+    let verify_style = if focus == OptionFocus::Verify {
+        verify_style.add_modifier(Modifier::UNDERLINED)
+    } else {
+        verify_style
+    };
     lines.push(Line::from(vec![
         Span::styled(
-            format!("{checkbox} Verify readback (recommended)  "),
-            toggle_style,
+            format!(
+                "{}[{}] Verify readback (recommended)  ",
+                option_marker(focus == OptionFocus::Verify),
+                if verify { "x" } else { " " }
+            ),
+            verify_style,
         ),
-        Span::styled("Press Space to toggle", Style::default().fg(MUTED)),
+        Span::styled("Space toggles", Style::default().fg(MUTED)),
     ]));
-    lines.push(Line::from(if verify {
-        "Two passes: read + rewrite + hash, flush, then re-read and compare every chunk (~3x capacity I/O)."
+
+    let occupied_style = if occupied_only {
+        bold(Style::default().fg(OK))
     } else {
-        "One pass: read + rewrite + flush. Results are not read back or checked (~2x capacity I/O)."
+        bold(Style::default().fg(WARN))
+    };
+    let occupied_style = if focus == OptionFocus::OccupiedOnly {
+        occupied_style.add_modifier(Modifier::UNDERLINED)
+    } else {
+        occupied_style
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!(
+                "{}[{}] Only occupied blocks (skip free space)",
+                option_marker(focus == OptionFocus::OccupiedOnly),
+                if occupied_only { "x" } else { " " }
+            ),
+            occupied_style,
+        ),
+        Span::raw("  "),
+        Span::styled("V/O toggle", Style::default().fg(MUTED)),
+    ]));
+    lines.push(Line::from(
+        "    Allocated blocks and metadata only; free space is skipped.",
+    ));
+    lines.push(Line::from(
+        "    Supported: FAT12/16/32, exFAT, NTFS, ext2/3/4 (no meta_bg/bigalloc)",
+    ));
+    lines.push(Line::from(if occupied_only {
+        if verify {
+            "Occupied + verify: read/rewrite/hash, flush, re-read occupied chunks."
+        } else {
+            "Occupied only: read + rewrite + flush; free space and readback skipped."
+        }
+    } else if verify {
+        "Full device: read + rewrite + hash, flush, re-read all chunks (~3x I/O)."
+    } else {
+        "Full device: read + rewrite + flush (~2x I/O); no readback."
     }));
     lines.push(Line::from(""));
     lines.push(Line::from(format!(
         "Chunk size: {}   Mode: {}",
         human_bytes(DEFAULT_CHUNK_SIZE),
-        mode_label(verify)
+        mode_label(verify, occupied_only)
     )));
 
     frame.render_widget(
@@ -412,12 +486,14 @@ fn render_options(frame: &mut Frame, inner: Rect, app: &App, device_index: usize
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_confirm(
     frame: &mut Frame,
     inner: Rect,
     app: &App,
     device_index: usize,
     verify: bool,
+    occupied_only: bool,
     input: &str,
     error: Option<&str>,
 ) {
@@ -432,7 +508,11 @@ fn render_confirm(
     let armed = input == "REFRESH";
     let mut lines = vec![
         Line::from(Span::styled(
-            "IN-PLACE REWRITE: every byte is read and written back unchanged; no data is erased or replaced.",
+            if occupied_only {
+                "IN-PLACE REWRITE: allocated blocks are read and written back unchanged; no data is erased or replaced."
+            } else {
+                "IN-PLACE REWRITE: every byte is read and written back unchanged; no data is erased or replaced."
+            },
             bold(Style::default().fg(WARN)),
         )),
         Line::from(""),
@@ -447,7 +527,12 @@ fn render_confirm(
             grouped_u64(device.size_bytes)
         )),
         Line::from(format!("Volumes: {}", volume_details(device))),
-        Line::from(format!("Mode: {}", mode_label(verify))),
+        Line::from(format!("Mode: {}", mode_label(verify, occupied_only))),
+        Line::from(if occupied_only {
+            "Only filesystem-allocated blocks and metadata will be rewritten; free space is skipped."
+        } else {
+            "Every byte on the device will be rewritten in place."
+        }),
         Line::from(""),
         Line::from(Span::styled(
             "Mounted volumes will be unmounted first. An error, power loss, or unplug during the rewrite can corrupt files; keep backups.",
@@ -487,21 +572,36 @@ fn render_confirm(
     );
 }
 
-fn phase_description(phase: RefreshPhase, verify: bool) -> String {
-    match (phase, verify) {
-        (RefreshPhase::Preparing, _) => {
+fn phase_description(phase: RefreshPhase, verify: bool, occupied_only: bool) -> String {
+    match phase {
+        RefreshPhase::Preparing => {
             "Preparing device: unmounting volumes, locking, and opening raw device...".to_string()
         }
-        (RefreshPhase::Refreshing, true) => {
+        RefreshPhase::Scanning => {
+            "Scanning filesystem allocation tables (read-only; no bytes written)...".to_string()
+        }
+        RefreshPhase::Refreshing if occupied_only && verify => {
+            "Refreshing occupied blocks: reading, hashing, writing identical bytes back (pass 1 of 2)"
+                .to_string()
+        }
+        RefreshPhase::Refreshing if occupied_only => {
+            "Refreshing occupied blocks: reading and writing identical bytes back (single pass)"
+                .to_string()
+        }
+        RefreshPhase::Refreshing if verify => {
             "Refreshing: reading, hashing, writing identical bytes back (pass 1 of 2)".to_string()
         }
-        (RefreshPhase::Refreshing, false) => {
+        RefreshPhase::Refreshing => {
             "Refreshing: reading and writing identical bytes back (single pass)".to_string()
         }
-        (RefreshPhase::Verifying, _) => {
+        RefreshPhase::Verifying if occupied_only => {
+            "Verifying occupied blocks: re-reading every planned chunk and comparing hashes (pass 2 of 2)"
+                .to_string()
+        }
+        RefreshPhase::Verifying => {
             "Verifying: re-reading every chunk and comparing hashes (pass 2 of 2)".to_string()
         }
-        (RefreshPhase::Finishing, _) => {
+        RefreshPhase::Finishing => {
             "Finishing: flushing writes and releasing the device...".to_string()
         }
     }
@@ -529,6 +629,7 @@ fn render_running(
     inner: Rect,
     device: &DeviceInfo,
     verify: bool,
+    occupied_only: bool,
     phase: RefreshPhase,
     progress: Option<&RefreshProgress>,
     cancel_requested: bool,
@@ -542,7 +643,12 @@ fn render_running(
     ])
     .split(inner);
 
-    let (done, total, fraction) = phase_progress(progress, device.size_bytes);
+    let scanning = phase == RefreshPhase::Scanning;
+    let (done, total, fraction) = if scanning {
+        (0, 0, 0.0)
+    } else {
+        phase_progress(progress, device.size_bytes)
+    };
     let phase_style = bold(Style::default().fg(if cancel_requested { WARN } else { ACCENT }));
     let summary = vec![
         Line::from(vec![
@@ -554,10 +660,10 @@ fn render_running(
                 human_bytes(device.size_bytes)
             )),
         ]),
-        Line::from(format!("Mode: {}", mode_label(verify))),
+        Line::from(format!("Mode: {}", mode_label(verify, occupied_only))),
         Line::from(vec![
             Span::styled(format!("Phase: {}  ", phase.label()), phase_style),
-            Span::raw(phase_description(phase, verify)),
+            Span::raw(phase_description(phase, verify, occupied_only)),
         ]),
     ];
     frame.render_widget(
@@ -565,14 +671,26 @@ fn render_running(
         sections[0],
     );
 
-    let gauge_label = if progress.is_some() {
-        format!(
-            "{}: {:.1}%  {} of {}",
-            phase.label(),
-            fraction * 100.0,
-            human_bytes(done),
-            human_bytes(total)
-        )
+    let gauge_label = if scanning {
+        "Scanning filesystem allocation tables...".to_string()
+    } else if progress.is_some() {
+        if occupied_only {
+            format!(
+                "{}: {:.1}%  {} of {} occupied",
+                phase.label(),
+                fraction * 100.0,
+                human_bytes(done),
+                human_bytes(total)
+            )
+        } else {
+            format!(
+                "{}: {:.1}%  {} of {}",
+                phase.label(),
+                fraction * 100.0,
+                human_bytes(done),
+                human_bytes(total)
+            )
+        }
     } else {
         "Preparing...".to_string()
     };
@@ -600,14 +718,19 @@ fn render_running(
         .map(|_| throughput(done, phase_elapsed))
         .unwrap_or_else(|| "--".to_string());
     let remaining = total.saturating_sub(done);
-    let eta_text = match progress {
-        Some(_) => eta(remaining, done, phase_elapsed)
-            .map(human_duration)
-            .unwrap_or_else(|| "--".to_string()),
-        None => "--".to_string(),
+    let eta_text = if scanning {
+        "--".to_string()
+    } else {
+        match progress {
+            Some(_) => eta(remaining, done, phase_elapsed)
+                .map(human_duration)
+                .unwrap_or_else(|| "--".to_string()),
+            None => "--".to_string(),
+        }
     };
     let chunk_text = match progress {
         Some(progress) => format!("{}/{}", progress.chunks_done, progress.chunks_total),
+        None if occupied_only => "0/?".to_string(),
         None => format!("0/{}", device.size_bytes.div_ceil(DEFAULT_CHUNK_SIZE)),
     };
     let refreshed = progress.map(|p| p.bytes_refreshed).unwrap_or(0);
@@ -639,6 +762,11 @@ fn render_running(
             "Cancellation requested: the current chunk will finish, writes will be flushed, and the device will be released safely.",
             bold(Style::default().fg(WARN)),
         )));
+    } else if scanning {
+        notes.push(Line::from(Span::styled(
+            "Reading filesystem allocation metadata; no bytes are written during this scan. Esc requests cancellation.",
+            Style::default().fg(MUTED),
+        )));
     } else if phase == RefreshPhase::Preparing {
         notes.push(Line::from(Span::styled(
             "Unmounting and locking can take several seconds. Esc requests cancellation.",
@@ -662,6 +790,7 @@ fn render_finished(
     inner: Rect,
     device: &DeviceInfo,
     verify: bool,
+    occupied_only: bool,
     result: &Result<RefreshCompletion, String>,
     notes: &[String],
     elapsed: std::time::Duration,
@@ -686,10 +815,17 @@ fn render_finished(
                 "REFRESH COMPLETE",
                 bold(Style::default().fg(OK)),
             )));
-            lines.push(Line::from(if outcome.verified {
-                "All bytes were rewritten in place and verified by readback."
-            } else {
-                "All bytes were rewritten in place. Verification was not requested."
+            lines.push(Line::from(match (occupied_only, outcome.verified) {
+                (true, true) => {
+                    "All occupied filesystem blocks were rewritten in place and verified by readback."
+                }
+                (true, false) => {
+                    "All occupied filesystem blocks were rewritten in place. Verification was not requested."
+                }
+                (false, true) => "All bytes were rewritten in place and verified by readback.",
+                (false, false) => {
+                    "All bytes were rewritten in place. Verification was not requested."
+                }
             }));
             lines.push(Line::from(""));
             lines.extend(outcome_lines(outcome, elapsed, verify));
@@ -710,7 +846,10 @@ fn render_finished(
                     "Stopped between chunks and flushed the bytes written so far. The device was NOT fully refreshed."
                 }
                 RefreshPhase::Verifying => {
-                    "The rewrite pass finished, but verification stopped early. Run the refresh again to verify every byte."
+                    "The rewrite pass finished, but verification stopped early. Run the refresh again to verify every planned chunk."
+                }
+                RefreshPhase::Scanning => {
+                    "Stopped during the allocation scan before any bytes were written."
                 }
                 _ => "Stopped before completion. The device was released safely.",
             };
@@ -813,7 +952,7 @@ fn outcome_lines(
             throughput(outcome.bytes_refreshed, elapsed)
         )),
         Line::from(if verify {
-            "Readback verification matched pass-1 hashes for every chunk."
+            "Readback verification matched pass-1 hashes for every planned chunk."
         } else {
             "Verification was disabled; data was rewritten but not read back."
         }),
@@ -824,7 +963,9 @@ fn footer_hints(app: &App) -> &'static str {
     match &app.screen {
         Screen::Loading => "Please wait   Q Quit",
         Screen::DeviceList => "Up/Down or J/K Select   Enter Review   R Rescan   Q Quit",
-        Screen::Options { .. } => "Space Toggle verify   Enter Continue   Esc Back   Q Quit",
+        Screen::Options { .. } => {
+            "Up/Down Select   Space Toggle   Enter Continue   Esc Back   Q Quit"
+        }
         Screen::Confirm { .. } => {
             "Type REFRESH   Backspace Delete   Enter Start   Esc Back   Ctrl+C Quit"
         }
@@ -880,6 +1021,8 @@ mod tests {
                 file_system: "exFAT".into(),
                 mount_points: vec![r"D:\".into()],
                 lock_paths: vec![r"\\?\Volume{abc}\".into()],
+                offset_bytes: 1_048_576,
+                size_bytes: 62_238_227_968,
             }],
         }
     }
@@ -955,28 +1098,49 @@ mod tests {
             Screen::Options {
                 device_index: 0,
                 verify: true,
+                occupied_only: false,
+                focus: OptionFocus::Verify,
             },
             vec![sample_device()],
         );
         let text = draw(&app, 110, 30);
         assert!(text.contains("Generic STORAGE DEVICE"));
         assert!(text.contains("[x] Verify readback"));
-        assert!(text.contains("Two passes"));
+        assert!(text.contains("Full device"));
+        assert!(text.contains("Only occupied blocks"));
         assert!(text.contains("CAMERA (exFAT) mounted at D:\\"));
         assert!(text.contains("Back up important data first"));
-        assert!(text.contains("Space Toggle verify"));
+        assert!(text.contains("Up/Down Select"));
 
         let app = App::for_tests(
             Screen::Options {
                 device_index: 0,
                 verify: false,
+                occupied_only: false,
+                focus: OptionFocus::Verify,
             },
             vec![sample_device()],
         );
         let text = draw(&app, 110, 30);
         assert!(text.contains("[ ] Verify readback"));
-        assert!(text.contains("One pass"));
+        assert!(text.contains("Full device"));
         assert!(text.contains("no verification"));
+
+        let app = App::for_tests(
+            Screen::Options {
+                device_index: 0,
+                verify: true,
+                occupied_only: true,
+                focus: OptionFocus::OccupiedOnly,
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 110, 32);
+        assert!(text.contains("> [x] Only occupied blocks"));
+        assert!(text.contains("Occupied blocks + verify readback"));
+        assert!(text.contains("Only allocated filesystem blocks"));
+        assert!(text.contains("Supported: FAT12/16/32, exFAT, NTFS, ext2/3/4"));
+        assert!(text.contains("Occupied + verify"));
     }
 
     #[test]
@@ -985,6 +1149,7 @@ mod tests {
             Screen::Confirm {
                 device_index: 0,
                 verify: true,
+                occupied_only: false,
                 input: "REF".into(),
                 error: None,
             },
@@ -1003,6 +1168,7 @@ mod tests {
             Screen::Confirm {
                 device_index: 0,
                 verify: true,
+                occupied_only: false,
                 input: "REFRESH".into(),
                 error: None,
             },
@@ -1016,6 +1182,7 @@ mod tests {
             Screen::Confirm {
                 device_index: 0,
                 verify: true,
+                occupied_only: false,
                 input: "refresh".into(),
                 error: Some("Type REFRESH in capitals to start, or press Esc.".into()),
             },
@@ -1024,6 +1191,21 @@ mod tests {
         let text = draw(&app, 110, 30);
         assert!(text.contains("Type REFRESH in capitals"));
         assert!(!text.contains("READY"));
+
+        let app = App::for_tests(
+            Screen::Confirm {
+                device_index: 0,
+                verify: false,
+                occupied_only: true,
+                input: "REFRESH".into(),
+                error: None,
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 110, 32);
+        assert!(text.contains("Occupied blocks only (no verification)"));
+        assert!(text.contains("Only filesystem-allocated blocks"));
+        assert!(text.contains("free space is skipped"));
     }
 
     #[test]
@@ -1033,6 +1215,7 @@ mod tests {
             Screen::Running {
                 device: sample_device(),
                 verify: true,
+                occupied_only: false,
                 phase: RefreshPhase::Preparing,
                 progress: None,
                 cancel_requested: false,
@@ -1051,6 +1234,7 @@ mod tests {
             Screen::Running {
                 device: sample_device(),
                 verify: true,
+                occupied_only: false,
                 phase: RefreshPhase::Verifying,
                 progress: Some(progress(RefreshPhase::Verifying)),
                 cancel_requested: false,
@@ -1076,6 +1260,7 @@ mod tests {
             Screen::Running {
                 device: sample_device(),
                 verify: true,
+                occupied_only: false,
                 phase: RefreshPhase::Refreshing,
                 progress: Some(progress(RefreshPhase::Refreshing)),
                 cancel_requested: true,
@@ -1088,6 +1273,44 @@ mod tests {
         assert!(text.contains("Cancellation requested"));
         assert!(text.contains("Cancelling safely"));
         assert!(text.contains("will be flushed"));
+
+        let app = App::for_tests(
+            Screen::Running {
+                device: sample_device(),
+                verify: true,
+                occupied_only: true,
+                phase: RefreshPhase::Scanning,
+                progress: None,
+                cancel_requested: false,
+                started: Instant::now(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 120, 30);
+        assert!(text.contains("Scanning"));
+        assert!(text.contains("allocation tables"));
+        assert!(text.contains("no bytes are written"));
+        assert!(text.contains("Occupied blocks + verify readback"));
+        assert!(text.contains("Scanning filesystem allocation tables..."));
+
+        let app = App::for_tests(
+            Screen::Running {
+                device: sample_device(),
+                verify: true,
+                occupied_only: true,
+                phase: RefreshPhase::Refreshing,
+                progress: Some(progress(RefreshPhase::Refreshing)),
+                cancel_requested: false,
+                started: Instant::now(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 120, 30);
+        assert!(text.contains("Refreshing occupied blocks"));
+        assert!(text.contains("Refreshing: 50.0%  8.0 KiB of 16.0 KiB"));
+        assert!(text.contains("Occupied blocks + verify readback"));
     }
 
     #[test]
@@ -1111,6 +1334,7 @@ mod tests {
             Screen::Running {
                 device: device.clone(),
                 verify: true,
+                occupied_only: false,
                 phase: RefreshPhase::Verifying,
                 progress: Some(progress),
                 cancel_requested: false,
@@ -1149,6 +1373,7 @@ mod tests {
             Screen::Finished {
                 device: sample_device(),
                 verify: true,
+                occupied_only: false,
                 report,
                 progress: None,
             },
@@ -1176,6 +1401,7 @@ mod tests {
             Screen::Finished {
                 device: sample_device(),
                 verify: true,
+                occupied_only: false,
                 report,
                 progress: None,
             },
@@ -1195,6 +1421,7 @@ mod tests {
             Screen::Finished {
                 device: sample_device(),
                 verify: true,
+                occupied_only: false,
                 report,
                 progress: Some(progress(RefreshPhase::Refreshing)),
             },
@@ -1206,6 +1433,89 @@ mod tests {
         assert!(text.contains("Last progress: Refreshing"));
         assert!(text.contains("No further writes were attempted"));
         assert!(text.contains("Device notes"));
+
+        let report = FinishedReport {
+            result: Ok(RefreshCompletion::Completed(RefreshOutcome {
+                bytes_refreshed: 16_384,
+                bytes_verified: 0,
+                verified: false,
+                chunks_total: 4,
+                elapsed: Duration::from_secs(2),
+            })),
+            notes: vec![],
+            elapsed: Duration::from_secs(2),
+        };
+        let app = App::for_tests(
+            Screen::Finished {
+                device: sample_device(),
+                verify: false,
+                occupied_only: true,
+                report,
+                progress: None,
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 120, 32);
+        assert!(text.contains("All occupied filesystem blocks were rewritten"));
+        assert!(text.contains("Verification was not requested"));
+
+        let report = FinishedReport {
+            result: Ok(RefreshCompletion::Cancelled {
+                bytes_refreshed: 0,
+                bytes_verified: 0,
+                chunks_done: 0,
+                chunks_total: 0,
+                phase: RefreshPhase::Scanning,
+            }),
+            notes: vec![],
+            elapsed: Duration::from_millis(100),
+        };
+        let app = App::for_tests(
+            Screen::Finished {
+                device: sample_device(),
+                verify: true,
+                occupied_only: true,
+                report,
+                progress: None,
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 120, 32);
+        assert!(text.contains("CANCELLED SAFELY"));
+        assert!(text.contains("allocation scan before any bytes were written"));
+    }
+
+    #[test]
+    fn occupied_options_and_confirm_fit_minimum_terminal() {
+        let app = App::for_tests(
+            Screen::Options {
+                device_index: 0,
+                verify: true,
+                occupied_only: true,
+                focus: OptionFocus::OccupiedOnly,
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 80, 24);
+        assert!(text.contains("Only occupied blocks"), "{text}");
+        assert!(text.contains("Supported: FAT12/16/32"), "{text}");
+        assert!(text.contains("Occupied blocks + verify readback"), "{text}");
+        assert!(text.contains("Chunk size"), "{text}");
+
+        let app = App::for_tests(
+            Screen::Confirm {
+                device_index: 0,
+                verify: true,
+                occupied_only: true,
+                input: "REFRESH".into(),
+                error: None,
+            },
+            vec![sample_device()],
+        );
+        let text = draw(&app, 80, 24);
+        assert!(text.contains("Occupied blocks + verify readback"), "{text}");
+        assert!(text.contains("Type REFRESH"), "{text}");
+        assert!(text.contains("READY"), "{text}");
     }
 
     #[test]
@@ -1230,6 +1540,8 @@ mod tests {
                 file_system: String::new(),
                 mount_points: vec![],
                 lock_paths: vec![],
+                offset_bytes: 0,
+                size_bytes: 0,
             },
             VolumeInfo {
                 device: "/dev/sdb2".into(),
@@ -1237,6 +1549,8 @@ mod tests {
                 file_system: "vfat".into(),
                 mount_points: vec!["/media/data".into()],
                 lock_paths: vec![],
+                offset_bytes: 0,
+                size_bytes: 0,
             },
         ];
         assert_eq!(volume_summary(&device), "Volume +1");

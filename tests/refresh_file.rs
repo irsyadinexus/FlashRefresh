@@ -28,9 +28,17 @@ fn verified_refresh_rewrites_file_in_place_and_keeps_every_byte() {
     let mut io = FileBlockIo::open(&path, 512).unwrap();
     let cancel = AtomicBool::new(false);
     let mut events: Vec<RefreshProgress> = Vec::new();
-    let result = run_refresh(&mut io, RefreshOptions { verify: true }, &cancel, |event| {
-        events.push(event);
-    })
+    let result = run_refresh(
+        &mut io,
+        RefreshOptions {
+            verify: true,
+            occupied_only: false,
+        },
+        &cancel,
+        |event| {
+            events.push(event);
+        },
+    )
     .unwrap();
 
     match result {
@@ -73,22 +81,30 @@ fn verification_detects_on_disk_mutation_between_passes() {
     let mut io = FileBlockIo::open(&path, 512).unwrap();
     let cancel = AtomicBool::new(false);
     let mutation_path = path.clone();
-    let error = run_refresh(&mut io, RefreshOptions { verify: true }, &cancel, |event| {
-        if event.phase == RefreshPhase::Refreshing && event.bytes_done == size as u64 {
-            // Simulate corruption that happens after the rewrite pass but before verification.
-            let mut file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&mutation_path)
-                .unwrap();
-            file.seek(SeekFrom::Start(0)).unwrap();
-            let mut byte = [0_u8; 1];
-            file.read_exact(&mut byte).unwrap();
-            byte[0] ^= 0xFF;
-            file.seek(SeekFrom::Start(0)).unwrap();
-            file.write_all(&byte).unwrap();
-        }
-    })
+    let error = run_refresh(
+        &mut io,
+        RefreshOptions {
+            verify: true,
+            occupied_only: false,
+        },
+        &cancel,
+        |event| {
+            if event.phase == RefreshPhase::Refreshing && event.bytes_done == size as u64 {
+                // Simulate corruption that happens after the rewrite pass but before verification.
+                let mut file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&mutation_path)
+                    .unwrap();
+                file.seek(SeekFrom::Start(0)).unwrap();
+                let mut byte = [0_u8; 1];
+                file.read_exact(&mut byte).unwrap();
+                byte[0] ^= 0xFF;
+                file.seek(SeekFrom::Start(0)).unwrap();
+                file.write_all(&byte).unwrap();
+            }
+        },
+    )
     .unwrap_err();
 
     match error {
@@ -109,12 +125,20 @@ fn cancellation_stops_between_chunks_and_preserves_file() {
     let mut io = FileBlockIo::open(&path, 512).unwrap();
     let cancel = AtomicBool::new(false);
     let mut phases = Vec::new();
-    let result = run_refresh(&mut io, RefreshOptions { verify: true }, &cancel, |event| {
-        phases.push(event.phase);
-        if event.phase == RefreshPhase::Refreshing && event.bytes_done > 0 {
-            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    })
+    let result = run_refresh(
+        &mut io,
+        RefreshOptions {
+            verify: true,
+            occupied_only: false,
+        },
+        &cancel,
+        |event| {
+            phases.push(event.phase);
+            if event.phase == RefreshPhase::Refreshing && event.bytes_done > 0 {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        },
+    )
     .unwrap();
 
     match result {
@@ -148,7 +172,16 @@ fn write_failure_on_read_only_file_aborts_before_verification() {
     let readonly = File::open(&path).unwrap();
     let mut io = FileBlockIo::new(readonly, 512).unwrap();
     let cancel = AtomicBool::new(false);
-    let error = run_refresh(&mut io, RefreshOptions { verify: true }, &cancel, |_| {}).unwrap_err();
+    let error = run_refresh(
+        &mut io,
+        RefreshOptions {
+            verify: true,
+            occupied_only: false,
+        },
+        &cancel,
+        |_| {},
+    )
+    .unwrap_err();
 
     assert!(
         matches!(error, RefreshError::Write { offset: 0, .. }),

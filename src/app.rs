@@ -6,9 +6,16 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::allocation::{self, AllocationError};
 use crate::devices;
 use crate::model::{DeviceInfo, RefreshCompletion, RefreshOptions, RefreshPhase, RefreshProgress};
 use crate::refresh;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionFocus {
+    Verify,
+    OccupiedOnly,
+}
 
 /// Events delivered to the UI thread from background workers.
 #[derive(Debug)]
@@ -32,16 +39,20 @@ pub enum Screen {
     Options {
         device_index: usize,
         verify: bool,
+        occupied_only: bool,
+        focus: OptionFocus,
     },
     Confirm {
         device_index: usize,
         verify: bool,
+        occupied_only: bool,
         input: String,
         error: Option<String>,
     },
     Running {
         device: DeviceInfo,
         verify: bool,
+        occupied_only: bool,
         phase: RefreshPhase,
         progress: Option<RefreshProgress>,
         cancel_requested: bool,
@@ -51,6 +62,7 @@ pub enum Screen {
     Finished {
         device: DeviceInfo,
         verify: bool,
+        occupied_only: bool,
         report: FinishedReport,
         progress: Option<RefreshProgress>,
     },
@@ -150,12 +162,14 @@ impl App {
                     Screen::Running {
                         device,
                         verify,
+                        occupied_only,
                         progress,
                         ..
                     } => {
                         self.screen = Screen::Finished {
                             device,
                             verify,
+                            occupied_only,
                             report,
                             progress,
                         };
@@ -197,14 +211,74 @@ impl App {
             Screen::Options {
                 device_index,
                 verify,
+                occupied_only,
+                mut focus,
             } => match key.code {
                 KeyCode::Esc => {
                     self.screen = Screen::DeviceList;
                 }
-                KeyCode::Char(' ') | KeyCode::Char('v') | KeyCode::Char('V') => {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    focus = OptionFocus::Verify;
+                    self.screen = Screen::Options {
+                        device_index,
+                        verify,
+                        occupied_only,
+                        focus,
+                    };
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    focus = OptionFocus::OccupiedOnly;
+                    self.screen = Screen::Options {
+                        device_index,
+                        verify,
+                        occupied_only,
+                        focus,
+                    };
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    focus = match focus {
+                        OptionFocus::Verify => OptionFocus::OccupiedOnly,
+                        OptionFocus::OccupiedOnly => OptionFocus::Verify,
+                    };
+                    self.screen = Screen::Options {
+                        device_index,
+                        verify,
+                        occupied_only,
+                        focus,
+                    };
+                }
+                KeyCode::Char(' ') => match focus {
+                    OptionFocus::Verify => {
+                        self.screen = Screen::Options {
+                            device_index,
+                            verify: !verify,
+                            occupied_only,
+                            focus,
+                        };
+                    }
+                    OptionFocus::OccupiedOnly => {
+                        self.screen = Screen::Options {
+                            device_index,
+                            verify,
+                            occupied_only: !occupied_only,
+                            focus,
+                        };
+                    }
+                },
+                KeyCode::Char('v') | KeyCode::Char('V') => {
                     self.screen = Screen::Options {
                         device_index,
                         verify: !verify,
+                        occupied_only,
+                        focus,
+                    };
+                }
+                KeyCode::Char('o') | KeyCode::Char('O') => {
+                    self.screen = Screen::Options {
+                        device_index,
+                        verify,
+                        occupied_only: !occupied_only,
+                        focus,
                     };
                 }
                 KeyCode::Enter => {
@@ -212,6 +286,7 @@ impl App {
                         self.screen = Screen::Confirm {
                             device_index,
                             verify,
+                            occupied_only,
                             input: String::new(),
                             error: None,
                         };
@@ -224,12 +299,15 @@ impl App {
                     self.screen = Screen::Options {
                         device_index,
                         verify,
+                        occupied_only,
+                        focus,
                     };
                 }
             },
             Screen::Confirm {
                 device_index,
                 verify,
+                occupied_only,
                 mut input,
                 mut error,
             } => {
@@ -239,11 +317,15 @@ impl App {
                     KeyCode::Enter => {
                         if input == "REFRESH" && device_index < self.devices.len() {
                             let device = self.devices[device_index].clone();
-                            let options = RefreshOptions { verify };
+                            let options = RefreshOptions {
+                                verify,
+                                occupied_only,
+                            };
                             let cancel = Arc::new(AtomicBool::new(false));
                             self.screen = Screen::Running {
                                 device: device.clone(),
                                 verify,
+                                occupied_only,
                                 phase: RefreshPhase::Preparing,
                                 progress: None,
                                 cancel_requested: false,
@@ -258,6 +340,7 @@ impl App {
                             self.screen = Screen::Confirm {
                                 device_index,
                                 verify,
+                                occupied_only,
                                 input,
                                 error,
                             };
@@ -269,6 +352,7 @@ impl App {
                         self.screen = Screen::Confirm {
                             device_index,
                             verify,
+                            occupied_only,
                             input,
                             error,
                         };
@@ -281,6 +365,7 @@ impl App {
                         self.screen = Screen::Confirm {
                             device_index,
                             verify,
+                            occupied_only,
                             input,
                             error,
                         };
@@ -289,6 +374,7 @@ impl App {
                         self.screen = Screen::Confirm {
                             device_index,
                             verify,
+                            occupied_only,
                             input,
                             error,
                         };
@@ -298,12 +384,15 @@ impl App {
                     self.screen = Screen::Options {
                         device_index,
                         verify,
+                        occupied_only,
+                        focus: OptionFocus::Verify,
                     };
                 }
             }
             Screen::Running {
                 device,
                 verify,
+                occupied_only,
                 phase,
                 progress,
                 mut cancel_requested,
@@ -321,6 +410,7 @@ impl App {
                 self.screen = Screen::Running {
                     device,
                     verify,
+                    occupied_only,
                     phase,
                     progress,
                     cancel_requested,
@@ -331,6 +421,7 @@ impl App {
             Screen::Finished {
                 device,
                 verify,
+                occupied_only,
                 report,
                 progress,
             } => match key.code {
@@ -347,6 +438,7 @@ impl App {
                     self.screen = Screen::Finished {
                         device,
                         verify,
+                        occupied_only,
                         report,
                         progress,
                     };
@@ -376,6 +468,8 @@ impl App {
                     self.screen = Screen::Options {
                         device_index: self.selected,
                         verify: true,
+                        occupied_only: false,
+                        focus: OptionFocus::Verify,
                     };
                     return;
                 }
@@ -459,10 +553,49 @@ fn execute_refresh(
         }
     };
 
+    let ranges = if options.occupied_only {
+        let progress_tx = tx.clone();
+        match allocation::scan_occupied_ranges(prepared.io(), device, cancel, |progress| {
+            let _ = progress_tx.send(AppEvent::Progress(progress));
+        }) {
+            Ok(ranges) => Some(ranges),
+            Err(AllocationError::Cancelled) => {
+                let notes = prepared.release();
+                return FinishedReport {
+                    result: Ok(RefreshCompletion::Cancelled {
+                        bytes_refreshed: 0,
+                        bytes_verified: 0,
+                        chunks_done: 0,
+                        chunks_total: 0,
+                        phase: RefreshPhase::Scanning,
+                    }),
+                    notes,
+                    elapsed: started.elapsed(),
+                };
+            }
+            Err(error) => {
+                let notes = prepared.release();
+                return FinishedReport {
+                    result: Err(devices::error_chain(&error)),
+                    notes,
+                    elapsed: started.elapsed(),
+                };
+            }
+        }
+    } else {
+        None
+    };
+
     let progress_tx = tx.clone();
-    let result = refresh::run_refresh(prepared.io(), options, cancel, |progress| {
-        let _ = progress_tx.send(AppEvent::Progress(progress));
-    });
+    let result = refresh::run_refresh_ranges(
+        prepared.io(),
+        options,
+        ranges.as_deref(),
+        cancel,
+        |progress| {
+            let _ = progress_tx.send(AppEvent::Progress(progress));
+        },
+    );
     let notes = prepared.release();
     FinishedReport {
         result: result.map_err(|error| devices::error_chain(&error)),
@@ -500,6 +633,8 @@ mod tests {
                 file_system: "exFAT".into(),
                 mount_points: vec![r"D:\".into()],
                 lock_paths: vec![r"\\?\Volume{abc}\".into()],
+                offset_bytes: 1_048_576,
+                size_bytes: 62_238_227_968,
             }],
         }
     }
@@ -631,6 +766,71 @@ mod tests {
         assert_eq!(launches[0].0.name, "Generic STORAGE DEVICE");
         assert!(!launches[0].1.verify);
         assert!(!launches[0].2.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn occupied_only_option_is_selectable_and_forwarded() {
+        let mut h = loaded_list();
+        h.app.handle_key(key(KeyCode::Enter), &h.tx); // options
+        assert!(matches!(
+            h.app.screen,
+            Screen::Options {
+                verify: true,
+                occupied_only: false,
+                focus: OptionFocus::Verify,
+                ..
+            }
+        ));
+        h.app.handle_key(key(KeyCode::Down), &h.tx);
+        assert!(matches!(
+            h.app.screen,
+            Screen::Options {
+                focus: OptionFocus::OccupiedOnly,
+                occupied_only: false,
+                ..
+            }
+        ));
+        h.app.handle_key(key(KeyCode::Char(' ')), &h.tx);
+        assert!(matches!(
+            h.app.screen,
+            Screen::Options {
+                occupied_only: true,
+                focus: OptionFocus::OccupiedOnly,
+                ..
+            }
+        ));
+        h.app.handle_key(key(KeyCode::Up), &h.tx);
+        h.app.handle_key(key(KeyCode::Char('o')), &h.tx);
+        assert!(matches!(
+            h.app.screen,
+            Screen::Options {
+                occupied_only: false,
+                focus: OptionFocus::Verify,
+                ..
+            }
+        ));
+        h.app.handle_key(key(KeyCode::Char('O')), &h.tx);
+        h.app.handle_key(key(KeyCode::Enter), &h.tx);
+        assert!(matches!(
+            h.app.screen,
+            Screen::Confirm {
+                occupied_only: true,
+                ..
+            }
+        ));
+        type_text(&mut h, "REFRESH");
+        h.app.handle_key(key(KeyCode::Enter), &h.tx);
+        assert!(matches!(
+            h.app.screen,
+            Screen::Running {
+                occupied_only: true,
+                ..
+            }
+        ));
+        let launches = h.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        assert!(launches[0].1.occupied_only);
+        assert!(launches[0].1.verify);
     }
 
     #[test]

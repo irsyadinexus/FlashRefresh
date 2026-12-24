@@ -1,3 +1,4 @@
+pub mod allocation;
 pub mod app;
 pub mod devices;
 pub mod format;

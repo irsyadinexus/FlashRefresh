@@ -13,6 +13,10 @@ pub struct VolumeInfo {
     pub mount_points: Vec<String>,
     /// Windows volume GUID paths that must be opened, locked, and dismounted.
     pub lock_paths: Vec<String>,
+    /// Byte offset of this volume or partition from the start of the whole device.
+    pub offset_bytes: u64,
+    /// Size of this volume or partition in bytes.
+    pub size_bytes: u64,
 }
 
 impl VolumeInfo {
@@ -50,21 +54,40 @@ impl DeviceInfo {
     }
 }
 
+/// A non-empty byte range inside the selected device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ByteRange {
+    pub offset: u64,
+    pub len: u64,
+}
+
+impl ByteRange {
+    pub fn end(self) -> u64 {
+        self.offset.saturating_add(self.len)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefreshOptions {
     /// Read every chunk back after the write pass and compare hashes.
     pub verify: bool,
+    /// Scan filesystem allocation metadata and refresh only occupied blocks.
+    pub occupied_only: bool,
 }
 
 impl Default for RefreshOptions {
     fn default() -> Self {
-        Self { verify: true }
+        Self {
+            verify: true,
+            occupied_only: false,
+        }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshPhase {
     Preparing,
+    Scanning,
     Refreshing,
     Verifying,
     Finishing,
@@ -74,6 +97,7 @@ impl RefreshPhase {
     pub fn label(self) -> &'static str {
         match self {
             Self::Preparing => "Preparing",
+            Self::Scanning => "Scanning",
             Self::Refreshing => "Refreshing",
             Self::Verifying => "Verifying",
             Self::Finishing => "Finishing",

@@ -29,6 +29,8 @@ struct LsblkNode {
     mountpoint: Option<String>,
     #[serde(default)]
     size: Option<u64>,
+    #[serde(default)]
+    start: Option<u64>,
     #[serde(rename = "type", default)]
     kind: Option<String>,
     #[serde(default)]
@@ -156,6 +158,8 @@ fn make_volume(node: &LsblkNode) -> VolumeInfo {
         file_system: clean(node.fstype.as_deref()),
         mount_points: node_mount_points(node),
         lock_paths: Vec::new(),
+        offset_bytes: node.start.unwrap_or(0).saturating_mul(512),
+        size_bytes: node.size.unwrap_or(0),
     }
 }
 
@@ -276,7 +280,7 @@ mod platform {
     const BLKFLSBUF: libc::c_ulong = 0x1261;
 
     const LSBLK_COLUMNS: &str =
-        "NAME,PATH,LABEL,FSTYPE,MOUNTPOINTS,SIZE,TYPE,RO,RM,TRAN,MODEL,SERIAL,ROTA,LOG-SEC";
+        "NAME,PATH,LABEL,FSTYPE,MOUNTPOINTS,SIZE,START,TYPE,RO,RM,TRAN,MODEL,SERIAL,ROTA,LOG-SEC";
 
     pub(super) fn run_lsblk() -> Result<String, DeviceError> {
         let output = Command::new("lsblk")
@@ -605,7 +609,7 @@ mod tests {
         {"name":"sda","path":"/dev/sda","label":null,"fstype":null,"mountpoints":[null],"size":1000204886016,"type":"disk","ro":false,"rm":false,"tran":"sata","model":"SATA HDD","rota":true,"log-sec":512},
         {"name":"mmcblk0","path":"/dev/mmcblk0","label":null,"fstype":null,"mountpoints":[null],"size":31268536320,"type":"disk","ro":false,"rm":false,"tran":null,"model":"eMMC","rota":false,"log-sec":512},
         {"name":"sdb","path":"/dev/sdb","label":null,"fstype":null,"mountpoints":[null],"size":62239277056,"type":"disk","ro":false,"rm":true,"tran":"usb","model":"Generic   STORAGE DEVICE","rota":false,"log-sec":512,
-          "children":[{"name":"sdb1","path":"/dev/sdb1","label":"USB DISK","fstype":"exfat","mountpoints":["/media/user/USB DISK"],"size":62238228480,"type":"part","ro":false,"rm":true,"tran":"usb","rota":false,"log-sec":512}]},
+          "children":[{"name":"sdb1","path":"/dev/sdb1","label":"USB DISK","fstype":"exfat","mountpoints":["/media/user/USB DISK"],"size":62238228480,"start":2048,"type":"part","ro":false,"rm":true,"tran":"usb","rota":false,"log-sec":512}]},
         {"name":"mmcblk1","path":"/dev/mmcblk1","label":null,"fstype":null,"mountpoints":[null],"size":31914983424,"type":"disk","ro":false,"rm":true,"tran":null,"model":"SD Card","rota":false,"log-sec":512,
           "children":[{"name":"mmcblk1p1","path":"/dev/mmcblk1p1","label":"DCIM","fstype":"vfat","mountpoints":["/media/user/DCIM"],"size":31913902080,"type":"part","ro":false,"rm":true,"rota":false,"log-sec":512}]},
         {"name":"sdc","path":"/dev/sdc","label":null,"fstype":null,"mountpoints":[null],"size":2000398934016,"type":"disk","ro":false,"rm":false,"tran":"usb","model":"USB HDD","rota":true,"log-sec":512},
@@ -643,6 +647,8 @@ mod tests {
         assert_eq!(volume.label, "USB DISK");
         assert_eq!(volume.file_system, "exfat");
         assert_eq!(volume.mount_points, vec!["/media/user/USB DISK"]);
+        assert_eq!(volume.offset_bytes, 1_048_576);
+        assert_eq!(volume.size_bytes, 62_238_228_480);
         assert!(volume.is_mounted());
     }
 
@@ -701,6 +707,8 @@ mod tests {
                     file_system: "ext4".into(),
                     mount_points: vec!["/media/u/disk/nested".into(), "/media/u/disk".into()],
                     lock_paths: Vec::new(),
+                    offset_bytes: 0,
+                    size_bytes: 0,
                 },
                 VolumeInfo {
                     device: "/dev/sdb2".into(),
@@ -708,6 +716,8 @@ mod tests {
                     file_system: "ext4".into(),
                     mount_points: vec!["/media/u/disk".into()],
                     lock_paths: Vec::new(),
+                    offset_bytes: 0,
+                    size_bytes: 0,
                 },
             ],
         };

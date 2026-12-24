@@ -17,8 +17,9 @@ use flashrefresh::ui;
     name = "flashrefresh",
     version,
     about = "Terminal app that rewrites removable flash media in place to refresh NAND data retention",
-    long_about = "FlashRefresh rewrites every byte of a removable USB flash drive, SD card, or microSD card in place. \
-Repeated reads/writes are avoided and the controller is asked to reprogram the data, which helps against NAND charge loss on media left unpowered for long periods.\n\n\
+    long_about = "FlashRefresh rewrites a removable USB flash drive, SD card, or microSD card in place. \
+The controller is asked to reprogram the data, which helps against NAND charge loss on media left unpowered for long periods.\n\n\
+By default every byte is refreshed. The interactive menu also offers an occupied-only mode that scans filesystem allocation metadata (FAT12/16/32, exFAT, NTFS, ext2/3/4) and refreshes only allocated blocks and filesystem metadata, skipping free space.\n\n\
 Run without a subcommand for the interactive menu. Refreshing requires Administrator on Windows or sudo/root on Linux. Always keep backups: refresh cannot repair already-corrupt data."
 )]
 struct Cli {
