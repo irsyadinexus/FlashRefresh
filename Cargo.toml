@@ -1,0 +1,51 @@
+[package]
+name = "flashrefresh"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Terminal app that rewrites removable flash media in place to refresh NAND data retention"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/irsyadinexus/FlashRefresh"
+keywords = ["flash", "usb", "sd-card", "data-retention", "tui"]
+categories = ["command-line-utilities", "hardware-support"]
+
+[lib]
+name = "flashrefresh"
+path = "src/lib.rs"
+
+[[bin]]
+name = "flashrefresh"
+path = "src/main.rs"
+
+[dependencies]
+blake3 = { version = "1.8", features = ["pure"] }
+clap = { version = "4.6", features = ["derive"] }
+crossterm = "0.29"
+plist = "1.11"
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
