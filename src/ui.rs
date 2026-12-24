@@ -295,7 +295,7 @@ fn render_device_list(frame: &mut Frame, inner: Rect, app: &App) {
             Line::from("Only removable USB media and SD/microSD cards are listed."),
             Line::from(""),
             Line::from(Span::styled(
-                "Refreshing requires Administrator on Windows or sudo/root on macOS and Linux.",
+                "Refreshing requires Administrator on Windows or sudo/root on Linux.",
                 Style::default().fg(MUTED),
             )),
         ];

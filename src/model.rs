@@ -5,7 +5,7 @@ use serde::Serialize;
 /// One filesystem / volume (or partition) on a block device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VolumeInfo {
-    /// Platform identifier: `/dev/sdb1`, `/dev/disk4s1`, or a Windows volume path.
+    /// Platform identifier: `/dev/sdb1` on Linux or a Windows volume path.
     pub device: String,
     pub label: String,
     pub file_system: String,
@@ -28,7 +28,7 @@ impl VolumeInfo {
 /// A removable block device eligible for a refresh.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceInfo {
-    /// Short platform identifier (disk number, `diskN`, or kernel block name).
+    /// Short platform identifier (Windows disk number or Linux kernel block name).
     pub id: String,
     /// Human-readable product or model name.
     pub name: String,

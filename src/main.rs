@@ -19,7 +19,7 @@ use flashrefresh::ui;
     about = "Terminal app that rewrites removable flash media in place to refresh NAND data retention",
     long_about = "FlashRefresh rewrites every byte of a removable USB flash drive, SD card, or microSD card in place. \
 Repeated reads/writes are avoided and the controller is asked to reprogram the data, which helps against NAND charge loss on media left unpowered for long periods.\n\n\
-Run without a subcommand for the interactive menu. Refreshing requires Administrator on Windows or sudo/root on macOS and Linux. Always keep backups: refresh cannot repair already-corrupt data."
+Run without a subcommand for the interactive menu. Refreshing requires Administrator on Windows or sudo/root on Linux. Always keep backups: refresh cannot repair already-corrupt data."
 )]
 struct Cli {
     #[command(subcommand)]

@@ -21,9 +21,6 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             rustflags: "-C target-feature=+crt-static"
-          - os: macos-26
-            target: aarch64-apple-darwin
-            rustflags: ""
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: ""
@@ -54,12 +51,8 @@ jobs:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Check macOS app packager syntax
-        if: runner.os == 'macOS'
-        run: bash -n scripts/package-macos.sh
-
-      - name: Smoke test release binary (Unix)
-        if: runner.os != 'Windows'
+      - name: Smoke test release binary (Linux)
+        if: runner.os == 'Linux'
         run: |
           ./target/${{ matrix.target }}/release/flashrefresh --version
           ./target/${{ matrix.target }}/release/flashrefresh --help > /dev/null

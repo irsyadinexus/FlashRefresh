@@ -6,7 +6,6 @@ use crate::model::DeviceInfo;
 use crate::raw::PreparedDevice;
 
 pub mod linux;
-pub mod macos;
 pub mod windows;
 
 #[derive(Debug, Error)]
@@ -85,29 +84,8 @@ pub fn privilege_notice() -> Option<&'static str> {
     (!is_elevated()).then_some("Root required to refresh: run with sudo.")
 }
 
-#[cfg(target_os = "macos")]
-pub fn list_devices() -> Result<Vec<DeviceInfo>, DeviceError> {
-    macos::enumerate()
-}
-
-#[cfg(target_os = "macos")]
-pub fn prepare_device(device: &DeviceInfo) -> Result<PreparedDevice, DeviceError> {
-    macos::prepare(device)
-}
-
-#[cfg(target_os = "macos")]
-pub fn is_elevated() -> bool {
-    // SAFETY: geteuid has no preconditions and does not touch memory.
-    unsafe { libc::geteuid() == 0 }
-}
-
-#[cfg(target_os = "macos")]
-pub fn privilege_notice() -> Option<&'static str> {
-    (!is_elevated()).then_some("Root required to refresh: run with sudo.")
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-compile_error!("FlashRefresh supports Windows, macOS, and Linux only");
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("FlashRefresh supports Windows and Linux only");
 
 /// Render a concise display label for errors in the TUI.
 pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
